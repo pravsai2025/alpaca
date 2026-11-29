@@ -1,0 +1,1807 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4"><Item class="ReplicatedStorage" referent="RBX00000006"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="Folder" referent="RBX00000005"><Properties><string name="Name">Shared</string></Properties><Item class="ModuleScript" referent="RBX00000001"><Properties><string name="Name">BarUtil</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Geometry helpers for monkey bars, shared by client and server.
+-- Location: ReplicatedStorage > Shared > BarUtil (ModuleScript)
+--
+-- A bar is a cylinder Part. Roblox cylinders run along the part's X axis,
+-- so the bar's direction is CFrame.RightVector and its length is Size.X.
+
+local BarUtil = {}
+
+-- Returns the point on the bar's centre line closest to `point`,
+-- and that point's signed offset along the bar from its centre.
+function BarUtil.closestPoint(bar: BasePart, point: Vector3): (Vector3, number)
+	local axis = bar.CFrame.RightVector
+	local half = bar.Size.X / 2
+	local along = math.clamp((point - bar.Position):Dot(axis), -half, half)
+	return bar.Position + axis * along, along
+end
+
+-- Distance from `point` to the bar's centre line.
+function BarUtil.distance(bar: BasePart, point: Vector3): number
+	local closest = BarUtil.closestPoint(bar, point)
+	return (point - closest).Magnitude
+end
+
+-- The horizontal direction that is square to the bar, picked to point the
+-- same way as `hint` (usually the player's velocity or facing). This is the
+-- "forward" direction the player swings toward.
+function BarUtil.swingForward(bar: BasePart, hint: Vector3): Vector3
+	local axis = bar.CFrame.RightVector
+	local forward = axis:Cross(Vector3.yAxis)
+	if forward.Magnitude < 1e-3 then
+		forward = bar.CFrame.LookVector
+	end
+	forward = Vector3.new(forward.X, 0, forward.Z).Unit
+	if forward:Dot(hint) < 0 then
+		forward = -forward
+	end
+	return forward
+end
+
+return BarUtil
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000002"><Properties><string name="Name">Config</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Shared tuning values for the monkey bar mechanics.
+-- Location: ReplicatedStorage > Shared > Config (ModuleScript)
+--
+-- Every number that changes how the game *feels* lives here, so tuning is a
+-- one-file job. The server and the client both read this module.
+
+local Config = {}
+
+-- ── Grip ─────────────────────────────────────────────────────────────────────
+-- How long (seconds) a player can hang on one bar before automatically letting go.
+-- Grip upgrades (Phase 2) raise the player's "GripTime" attribute above this.
+Config.BaseGripTime = 3
+
+-- Extra seconds the server allows before it forces a release. This covers
+-- network latency so honest players never get force-released early.
+Config.ServerGripTolerance = 0.75
+
+-- ── Launch ───────────────────────────────────────────────────────────────────
+-- Velocity added (studs/s) when a player releases a bar on purpose.
+-- Launch upgrades (Phase 2) raise the player's "LaunchPower" attribute,
+-- which multiplies these two numbers.
+Config.BaseLaunchPower = 1
+Config.LaunchForward = 16
+Config.LaunchUp = 22
+-- How much of the swing's own speed carries into the launch (1 = all of it).
+Config.MomentumCarry = 1
+
+-- ── Swing (pendulum) ─────────────────────────────────────────────────────────
+-- Distance from the bar to the character's HumanoidRootPart while hanging.
+Config.HangLength = 4.2
+-- Gravity used for the pendulum. Lower than world gravity = floatier swing.
+Config.SwingGravity = 110
+-- Angular acceleration (rad/s^2) applied while the player "pumps" the swing.
+Config.PumpStrength = 7
+-- Swing friction. Higher = the swing dies down faster.
+Config.SwingDamping = 0.55
+-- Largest swing angle in degrees, front or back.
+Config.MaxSwingAngle = 80
+-- Speed (studs/s) of shimmying sideways along a bar with A/D.
+Config.ShimmySpeed = 8
+-- Seconds spent easing from where you grabbed into the hanging pose.
+Config.GrabBlendTime = 0.12
+
+-- ── Flight (after release) ───────────────────────────────────────────────────
+-- Gravity while flying after a release. Lower than world gravity (196.2) so
+-- launches arc nicely instead of dropping like a rock.
+Config.FlightGravity = 140
+-- Sideways steering while flying (studs/s^2), so players can line up with bars.
+Config.AirSteer = 30
+-- Most sideways speed steering can add.
+Config.AirSteerMax = 10
+
+-- ── Grabbing ─────────────────────────────────────────────────────────────────
+-- How close (studs) your hands have to be to a bar to catch it.
+Config.GrabRadius = 3.5
+-- Seconds after a release before you can catch any bar.
+Config.RegrabCooldown = 0.18
+-- How far (studs) the server lets a grab be from the bar before rejecting it.
+-- This is loose on purpose: it allows for lag but still blocks teleport grabs.
+Config.ServerGrabMaxDistance = 14
+
+-- ── World ────────────────────────────────────────────────────────────────────
+-- CollectionService tag that marks a part as a grabbable bar.
+Config.BarTag = "MonkeyBar"
+-- Name of the folder in Workspace that the course is built into.
+Config.CourseFolderName = "Course"
+-- Fall this many studs below a stage's start platform and you go back to the checkpoint.
+Config.FallDepth = 30
+
+return Config
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000003"><Properties><string name="Name">Remotes</string><ProtectedString name="Source"><![CDATA[--!strict
+-- One place that names every RemoteEvent, so client and server always agree.
+-- Location: ReplicatedStorage > Shared > Remotes (ModuleScript)
+--
+-- The server calls Remotes.init() once, which creates the events in
+-- ReplicatedStorage > Remotes. Clients call Remotes.get(name), which waits for them.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Remotes = {}
+
+Remotes.Names = {
+	BarGrab = "BarGrab", -- client -> server: (bar: BasePart)
+	BarRelease = "BarRelease", -- client -> server: (launched: boolean)
+	ForceRelease = "ForceRelease", -- server -> client: grip ran out or you were teleported
+	StageReached = "StageReached", -- server -> client: (stageIndex: number, stageName: string)
+	StageCompleted = "StageCompleted", -- server -> client: (stageIndex: number, stageName: string)
+}
+
+local FOLDER_NAME = "Remotes"
+
+function Remotes.init()
+	assert(RunService:IsServer(), "Remotes.init() is server-only")
+	local folder = ReplicatedStorage:FindFirstChild(FOLDER_NAME)
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = FOLDER_NAME
+		folder.Parent = ReplicatedStorage
+	end
+	for _, name in Remotes.Names do
+		if not folder:FindFirstChild(name) then
+			local remote = Instance.new("RemoteEvent")
+			remote.Name = name
+			remote.Parent = folder
+		end
+	end
+end
+
+function Remotes.get(name: string): RemoteEvent
+	local folder = ReplicatedStorage:WaitForChild(FOLDER_NAME)
+	return folder:WaitForChild(name) :: RemoteEvent
+end
+
+return Remotes
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000004"><Properties><string name="Name">StageDefinitions</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Data for every stage of the course.
+-- Location: ReplicatedStorage > Shared > StageDefinitions (ModuleScript)
+--
+-- The CourseBuilder turns this data into parts, so you can add or change
+-- stages here without touching Studio. Each bar entry means:
+--   Gap   = studs forward from the previous bar (or from the start platform edge)
+--   Rise  = studs up (+) or down (-) compared with the previous bar
+--   Width = bar length (sideways). Narrower bars are harder to catch.
+--
+-- With base stats (no upgrades) a well-timed launch reaches about 14-21 studs,
+-- depending on how high you swing. Later stages push past that, which is
+-- what the Launch upgrade is for.
+
+export type BarSpec = { Gap: number, Rise: number?, Width: number? }
+
+export type StageSpec = {
+	Name: string,
+	Color: Color3, -- theme colour for platforms and bars
+	FirstBarHeight: number, -- height of the first bar above the start platform
+	Bars: { BarSpec },
+	EndGap: number, -- studs from the last bar to the front edge of the finish platform
+	EndDrop: number, -- how far below the last bar the finish platform top sits
+}
+
+local StageDefinitions: { StageSpec } = {
+	{
+		Name = "Playground",
+		Color = Color3.fromRGB(85, 200, 255),
+		FirstBarHeight = 10,
+		Bars = {
+			{ Gap = 4 },
+			{ Gap = 7 },
+			{ Gap = 7 },
+			{ Gap = 8 },
+			{ Gap = 8 },
+			{ Gap = 9 },
+		},
+		EndGap = 6,
+		EndDrop = 10,
+	},
+	{
+		Name = "Jungle Gym",
+		Color = Color3.fromRGB(120, 230, 110),
+		FirstBarHeight = 10,
+		Bars = {
+			{ Gap = 4 },
+			{ Gap = 9 },
+			{ Gap = 10, Rise = 1.5 },
+			{ Gap = 10, Rise = -2 },
+			{ Gap = 11 },
+			{ Gap = 11, Rise = 2, Width = 10 },
+			{ Gap = 12, Width = 10 },
+		},
+		EndGap = 7,
+		EndDrop = 10,
+	},
+	{
+		Name = "Sky Rungs",
+		Color = Color3.fromRGB(255, 170, 60),
+		FirstBarHeight = 10,
+		Bars = {
+			{ Gap = 4 },
+			{ Gap = 11, Width = 9 },
+			{ Gap = 12, Rise = 2.5, Width = 9 },
+			{ Gap = 13, Rise = -3, Width = 8 },
+			{ Gap = 13, Rise = 2, Width = 8 },
+			{ Gap = 14, Width = 8 },
+			{ Gap = 14, Rise = -2, Width = 7 },
+			{ Gap = 15, Rise = 1, Width = 7 },
+		},
+		EndGap = 8,
+		EndDrop = 10,
+	},
+}
+
+return StageDefinitions
+]]></ProtectedString></Properties></Item></Item></Item><Item class="ServerScriptService" referent="RBX0000000C"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Folder" referent="RBX0000000B"><Properties><string name="Name">Server</string></Properties><Item class="ModuleScript" referent="RBX00000007"><Properties><string name="Name">CheckpointService</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Checkpoints, falling, and stage completion.
+-- Location: ServerScriptService > Server > CheckpointService (ModuleScript)
+--
+-- Player attributes (server-owned, so they replicate to the client for UI):
+--   Checkpoint   = index of the platform you respawn on (1 = spawn)
+--   HighestStage = furthest stage you have finished
+--
+-- Phase 3 connects Brainrot rewards to CheckpointService.StageCompleted.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local StageDefinitions = require(Shared:WaitForChild("StageDefinitions"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+local CourseBuilder = require(script.Parent:WaitForChild("CourseBuilder"))
+local MonkeyBarService = require(script.Parent:WaitForChild("MonkeyBarService"))
+
+local CheckpointService = {}
+
+-- Fires (player, stageIndex) the first time in a session a player finishes a stage.
+local stageCompletedEvent = Instance.new("BindableEvent")
+CheckpointService.StageCompleted = stageCompletedEvent.Event
+
+local course: CourseBuilder.CourseInfo
+local completedThisSession: { [Player]: { [number]: boolean } } = {}
+local lastTeleport: { [Player]: number } = {}
+
+local stageReachedRemote: RemoteEvent
+local stageCompletedRemote: RemoteEvent
+
+local function getCheckpoint(player: Player): number
+	local value = player:GetAttribute("Checkpoint")
+	return if typeof(value) == "number" then value else 1
+end
+
+local function platformFor(player: Player): CourseBuilder.PlatformInfo
+	local index = math.clamp(getCheckpoint(player), 1, #course.Platforms)
+	return course.Platforms[index]
+end
+
+-- Sends the player back to their checkpoint platform.
+function CheckpointService.sendToCheckpoint(player: Player)
+	local character = player.Character
+	if not character then
+		return
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return
+	end
+	local target = platformFor(player).SpawnCFrame
+	lastTeleport[player] = os.clock()
+	MonkeyBarService.forceRelease(player, target)
+	root.AssemblyLinearVelocity = Vector3.zero
+	character:PivotTo(target)
+end
+
+local function onPadTouched(platform: CourseBuilder.PlatformInfo, hit: BasePart)
+	local character = hit:FindFirstAncestorOfClass("Model")
+	local player = character and Players:GetPlayerFromCharacter(character)
+	if not player then
+		return
+	end
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return
+	end
+
+	local current = getCheckpoint(player)
+	if platform.Index <= current then
+		return
+	end
+	-- Must reach checkpoints in order: no skipping ahead by flinging yourself.
+	if platform.Index > current + 1 then
+		return
+	end
+
+	player:SetAttribute("Checkpoint", platform.Index)
+
+	local finishedStage = platform.Index - 1
+	local highest = player:GetAttribute("HighestStage")
+	if typeof(highest) ~= "number" or finishedStage > highest then
+		player:SetAttribute("HighestStage", finishedStage)
+	end
+
+	local done = completedThisSession[player]
+	if done and not done[finishedStage] then
+		done[finishedStage] = true
+		local stage = StageDefinitions[finishedStage]
+		stageCompletedRemote:FireClient(player, finishedStage, stage and stage.Name or "")
+		stageCompletedEvent:Fire(player, finishedStage)
+	end
+
+	local nextStage = StageDefinitions[platform.Index]
+	if nextStage then
+		stageReachedRemote:FireClient(player, platform.Index, nextStage.Name)
+	end
+end
+
+local function onCharacterAdded(player: Player, character: Model)
+	local root = character:WaitForChild("HumanoidRootPart", 10)
+	if not root then
+		return
+	end
+	-- Wait a frame so the default spawn finishes, then move to the checkpoint.
+	-- (Always move, in case the player spawned before the course was built.)
+	task.wait()
+	character:PivotTo(platformFor(player).SpawnCFrame)
+	local index = getCheckpoint(player)
+	local stage = StageDefinitions[index]
+	if stage then
+		stageReachedRemote:FireClient(player, index, stage.Name)
+	end
+end
+
+local function setUpPlayer(player: Player)
+	completedThisSession[player] = {}
+	if player:GetAttribute("Checkpoint") == nil then
+		player:SetAttribute("Checkpoint", 1)
+	end
+	if player:GetAttribute("HighestStage") == nil then
+		player:SetAttribute("HighestStage", 0)
+	end
+	player.CharacterAdded:Connect(function(character)
+		onCharacterAdded(player, character)
+	end)
+	if player.Character then
+		task.spawn(onCharacterAdded, player, player.Character)
+	end
+end
+
+function CheckpointService.init(courseInfo: CourseBuilder.CourseInfo)
+	course = courseInfo
+	stageReachedRemote = Remotes.get(Remotes.Names.StageReached)
+	stageCompletedRemote = Remotes.get(Remotes.Names.StageCompleted)
+
+	for _, platform in course.Platforms do
+		platform.Pad.Touched:Connect(function(hit)
+			onPadTouched(platform, hit)
+		end)
+	end
+
+	for _, player in Players:GetPlayers() do
+		setUpPlayer(player)
+	end
+	Players.PlayerAdded:Connect(setUpPlayer)
+	Players.PlayerRemoving:Connect(function(player)
+		completedThisSession[player] = nil
+		lastTeleport[player] = nil
+	end)
+
+	-- Falling check by height (more reliable than touch parts for fast-moving players).
+	RunService.Heartbeat:Connect(function()
+		local now = os.clock()
+		for _, player in Players:GetPlayers() do
+			local character = player.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if root and root:IsA("BasePart") then
+				local fallY = math.min(platformFor(player).TopY, course.LowestY) - Config.FallDepth
+				if root.Position.Y < fallY and now - (lastTeleport[player] or 0) > 0.5 then
+					CheckpointService.sendToCheckpoint(player)
+				end
+			end
+		end
+	end)
+end
+
+return CheckpointService
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000008"><Properties><string name="Name">CourseBuilder</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Builds the whole obstacle course from StageDefinitions when the server starts,
+-- so nothing has to be placed by hand in Studio.
+-- Location: ServerScriptService > Server > CourseBuilder (ModuleScript)
+--
+-- Layout: the course runs along +Z. Platform 1 is the spawn. Stage N's bars
+-- lead from platform N to platform N+1, so the finish of one stage is the
+-- start of the next. Every platform has a glowing checkpoint pad.
+
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local StageDefinitions = require(Shared:WaitForChild("StageDefinitions"))
+
+export type PlatformInfo = {
+	Index: number, -- 1 = spawn platform; platform N+1 is the finish of stage N
+	Part: BasePart,
+	Pad: BasePart,
+	SpawnCFrame: CFrame, -- where players stand when sent back to this checkpoint
+	TopY: number,
+}
+
+export type CourseInfo = {
+	Folder: Folder,
+	Platforms: { PlatformInfo },
+	LowestY: number,
+}
+
+local CourseBuilder = {}
+
+local ORIGIN = Vector3.new(0, 80, 0)
+local PLATFORM_LENGTH = 28
+local PLATFORM_WIDTH = 26
+local PLATFORM_THICKNESS = 2
+local BAR_THICKNESS = 0.7
+local DEFAULT_BAR_WIDTH = 12
+local POST_DEPTH = 45
+
+local METAL = Color3.fromRGB(60, 64, 78)
+
+local function part(props: { [string]: any }): Part
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	for key, value in props do
+		(p :: any)[key] = value
+	end
+	return p
+end
+
+-- A cylinder between two points (used for rails and posts).
+local function rod(name: string, a: Vector3, b: Vector3, thickness: number, color: Color3, parent: Instance): Part
+	local length = (b - a).Magnitude
+	-- Cylinders run along X, so aim the part's RightVector from a to b.
+	-- (Use a different "up" for vertical rods so lookAt never gets parallel vectors.)
+	local dir = (b - a).Unit
+	local up = if math.abs(dir.Y) > 0.99 then Vector3.zAxis else Vector3.yAxis
+	local cf = CFrame.lookAt((a + b) / 2, b, up) * CFrame.Angles(0, math.rad(90), 0)
+	local p = part({
+		Name = name,
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(length, thickness, thickness),
+		CFrame = cf,
+		Color = color,
+		Material = Enum.Material.Metal,
+		Parent = parent,
+	})
+	return p
+end
+
+local function buildPlatform(index: number, frontZ: number, topY: number, color: Color3, label: string, parent: Instance): PlatformInfo
+	local center = Vector3.new(0, topY - PLATFORM_THICKNESS / 2, frontZ + PLATFORM_LENGTH / 2)
+	local platform = part({
+		Name = "Platform" .. index,
+		Size = Vector3.new(PLATFORM_WIDTH, PLATFORM_THICKNESS, PLATFORM_LENGTH),
+		Position = center,
+		Color = color:Lerp(Color3.new(1, 1, 1), 0.55),
+		Material = Enum.Material.SmoothPlastic,
+		Parent = parent,
+	})
+
+	-- Coloured trim round the edge so platforms read clearly against the pit.
+	local trim = part({
+		Name = "Trim",
+		Size = Vector3.new(PLATFORM_WIDTH + 0.6, PLATFORM_THICKNESS * 0.6, PLATFORM_LENGTH + 0.6),
+		Position = center - Vector3.new(0, PLATFORM_THICKNESS * 0.35, 0),
+		Color = color,
+		Material = Enum.Material.Neon,
+		CanCollide = false,
+		CanQuery = false,
+		Parent = platform,
+	})
+	trim.CastShadow = false
+
+	-- Checkpoint pad: touching it saves your progress (CheckpointService handles that).
+	local pad = part({
+		Name = "CheckpointPad",
+		Size = Vector3.new(PLATFORM_WIDTH - 4, 0.3, 6),
+		Position = Vector3.new(0, topY + 0.15, frontZ + PLATFORM_LENGTH / 2),
+		Color = color,
+		Material = Enum.Material.Neon,
+		CanCollide = false,
+		Parent = platform,
+	})
+	pad:SetAttribute("PlatformIndex", index)
+
+	local sign = Instance.new("BillboardGui")
+	sign.Name = "Sign"
+	sign.Size = UDim2.fromScale(14, 3)
+	sign.StudsOffsetWorldSpace = Vector3.new(0, 7, 0)
+	sign.AlwaysOnTop = false
+	sign.LightInfluence = 0
+	sign.MaxDistance = 250
+	sign.Parent = pad
+	local text = Instance.new("TextLabel")
+	text.Size = UDim2.fromScale(1, 1)
+	text.BackgroundTransparency = 1
+	text.Text = label
+	text.TextScaled = true
+	text.Font = Enum.Font.FredokaOne
+	text.TextColor3 = Color3.new(1, 1, 1)
+	text.Parent = sign
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 3
+	stroke.Color = color:Lerp(Color3.new(0, 0, 0), 0.5)
+	stroke.Parent = text
+
+	-- Players stand at the back of the platform, facing down the course.
+	local spawnPos = Vector3.new(0, topY + 3.5, frontZ + PLATFORM_LENGTH * 0.25)
+	return {
+		Index = index,
+		Part = platform,
+		Pad = pad,
+		SpawnCFrame = CFrame.lookAt(spawnPos, spawnPos + Vector3.zAxis),
+		TopY = topY,
+	}
+end
+
+local function buildBar(stageIndex: number, barIndex: number, position: Vector3, width: number, color: Color3, parent: Instance): Part
+	local bar = part({
+		Name = string.format("Bar_%d_%d", stageIndex, barIndex),
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(width, BAR_THICKNESS, BAR_THICKNESS),
+		-- Identity rotation: cylinder axis = world X, square to the course (+Z).
+		CFrame = CFrame.new(position),
+		Color = color,
+		Material = Enum.Material.Neon,
+		-- Bars don't collide: you catch them by getting your hands close.
+		-- That stops heads bonking on bars and players standing on top of them.
+		CanCollide = false,
+		CanQuery = true,
+		CanTouch = false,
+		Parent = parent,
+	})
+	bar:SetAttribute("Stage", stageIndex)
+	CollectionService:AddTag(bar, Config.BarTag)
+
+	-- Support posts on both ends, down into the pit.
+	local half = width / 2 + 0.45
+	for _, side in { -1, 1 } do
+		local top = position + Vector3.new(side * half, 0.6, 0)
+		rod("Post", top, top - Vector3.new(0, POST_DEPTH, 0), 0.9, METAL, bar)
+	end
+	return bar
+end
+
+local function setUpLighting()
+	Lighting.ClockTime = 14.5
+	Lighting.Brightness = 2.2
+	Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 170)
+	if not Lighting:FindFirstChildOfClass("Atmosphere") then
+		local atmosphere = Instance.new("Atmosphere")
+		atmosphere.Density = 0.3
+		atmosphere.Haze = 1.2
+		atmosphere.Color = Color3.fromRGB(200, 215, 255)
+		atmosphere.Decay = Color3.fromRGB(120, 140, 200)
+		atmosphere.Parent = Lighting
+	end
+	if not Lighting:FindFirstChildOfClass("BloomEffect") then
+		local bloom = Instance.new("BloomEffect")
+		bloom.Intensity = 0.6
+		bloom.Size = 24
+		bloom.Threshold = 1.6
+		bloom.Parent = Lighting
+	end
+end
+
+function CourseBuilder.build(): CourseInfo
+	local old = workspace:FindFirstChild(Config.CourseFolderName)
+	if old then
+		old:Destroy()
+	end
+	-- Remove the default baseplate so the course floats in the sky.
+	local baseplate = workspace:FindFirstChild("Baseplate")
+	if baseplate then
+		baseplate:Destroy()
+	end
+
+	setUpLighting()
+
+	local folder = Instance.new("Folder")
+	folder.Name = Config.CourseFolderName
+
+	local platforms: { PlatformInfo } = {}
+	local lowestY = ORIGIN.Y
+
+	-- Platform 1: spawn.
+	local firstColor = StageDefinitions[1] and StageDefinitions[1].Color or Color3.fromRGB(85, 200, 255)
+	local current = buildPlatform(1, ORIGIN.Z, ORIGIN.Y, firstColor, "START", folder)
+	table.insert(platforms, current)
+
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Spawn"
+	spawn.Anchored = true
+	spawn.Neutral = true
+	spawn.Duration = 0
+	spawn.Size = Vector3.new(6, 0.2, 6)
+	spawn.Transparency = 1
+	spawn.CanCollide = false
+	spawn.CFrame = CFrame.new(current.SpawnCFrame.Position - Vector3.new(0, 3.4, 0))
+	spawn.Parent = folder
+
+	for stageIndex, stage in StageDefinitions do
+		local stageFolder = Instance.new("Folder")
+		stageFolder.Name = string.format("Stage%d_%s", stageIndex, (stage.Name:gsub("%s", "")))
+		stageFolder.Parent = folder
+
+		local backZ = current.Part.Position.Z + PLATFORM_LENGTH / 2
+		local z = backZ
+		local y = current.TopY + stage.FirstBarHeight
+		local previousRailPoints: { Vector3 }? = nil
+
+		for barIndex, spec in stage.Bars do
+			z += spec.Gap
+			if barIndex > 1 then
+				y += spec.Rise or 0
+			end
+			local width = spec.Width or DEFAULT_BAR_WIDTH
+			buildBar(stageIndex, barIndex, Vector3.new(0, y, z), width, stage.Color, stageFolder)
+
+			-- Side rails link the post tops, so the bars read as one monkey-bar frame.
+			local half = width / 2 + 0.45
+			local railPoints = {
+				Vector3.new(-half, y + 0.6, z),
+				Vector3.new(half, y + 0.6, z),
+			}
+			if previousRailPoints then
+				for i = 1, 2 do
+					local railFrom = previousRailPoints[i]
+					local railTo = railPoints[i]
+					local rail = rod("Rail", railFrom, railTo, 0.5, METAL, stageFolder)
+					rail.CanCollide = false
+					rail.CanQuery = false
+				end
+			end
+			previousRailPoints = railPoints
+			lowestY = math.min(lowestY, y)
+		end
+
+		local finishTop = y - stage.EndDrop
+		local finishFront = z + stage.EndGap
+		local isLast = stageIndex == #StageDefinitions
+		local nextColor = if isLast then stage.Color else StageDefinitions[stageIndex + 1].Color
+		local label = if isLast
+			then string.format("STAGE %d CLEAR!", stageIndex)
+			else string.format("STAGE %d: %s", stageIndex + 1, StageDefinitions[stageIndex + 1].Name:upper())
+		current = buildPlatform(stageIndex + 1, finishFront, finishTop, nextColor, label, folder)
+		table.insert(platforms, current)
+		lowestY = math.min(lowestY, finishTop)
+	end
+
+	-- First platform's sign shows stage 1's name.
+	local firstSign = platforms[1].Pad:FindFirstChild("Sign")
+	local firstLabel = firstSign and firstSign:FindFirstChildOfClass("TextLabel")
+	if firstLabel and StageDefinitions[1] then
+		firstLabel.Text = "STAGE 1: " .. StageDefinitions[1].Name:upper()
+	end
+
+	-- Glowing slime pit under the whole course. Falling in sends you back.
+	local courseEnd = current.Part.Position.Z + PLATFORM_LENGTH
+	local pitLength = courseEnd - ORIGIN.Z + 200
+	part({
+		Name = "Pit",
+		Size = Vector3.new(400, 2, pitLength),
+		Position = Vector3.new(0, lowestY - Config.FallDepth - 15, ORIGIN.Z + pitLength / 2 - 100),
+		Color = Color3.fromRGB(150, 60, 255),
+		Material = Enum.Material.Neon,
+		Parent = folder,
+	})
+
+	folder.Parent = workspace
+	return {
+		Folder = folder,
+		Platforms = platforms,
+		LowestY = lowestY,
+	}
+end
+
+return CourseBuilder
+]]></ProtectedString></Properties></Item><Item class="Script" referent="RBX00000009"><Properties><string name="Name">Main</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Server entry point. Starts every server system in the right order.
+-- Location: ServerScriptService > Server > Main (Script)
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+local CourseBuilder = require(script.Parent:WaitForChild("CourseBuilder"))
+local MonkeyBarService = require(script.Parent:WaitForChild("MonkeyBarService"))
+local CheckpointService = require(script.Parent:WaitForChild("CheckpointService"))
+
+-- 1. RemoteEvents first, so clients waiting on them can carry on.
+Remotes.init()
+
+-- 2. Build the course into Workspace.
+local course = CourseBuilder.build()
+
+-- 3. Gameplay systems.
+MonkeyBarService.init()
+CheckpointService.init(course)
+
+print(string.format("[MonkeyBars] Server ready: %d platforms built.", #course.Platforms))
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000A"><Properties><string name="Name">MonkeyBarService</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Server side of the monkey bars: checks every grab and enforces the grip timer.
+-- Location: ServerScriptService > Server > MonkeyBarService (ModuleScript)
+--
+-- The swing runs on the client so it feels instant, but the server decides:
+--   * whether a grab is allowed (real bar, close enough, not spammed)
+--   * how long you can hang (the GripTime attribute, set by the server only)
+-- If a client hangs past its grip time, the server makes it let go.
+
+local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local BarUtil = require(Shared:WaitForChild("BarUtil"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+type HangState = {
+	Bar: BasePart,
+	StartedAt: number,
+}
+
+local MonkeyBarService = {}
+
+local hanging: { [Player]: HangState } = {}
+local lastGrabAt: { [Player]: number } = {}
+
+local MIN_GRAB_INTERVAL = 0.08
+
+local forceReleaseRemote: RemoteEvent
+
+local function getRoot(player: Player): (Model?, BasePart?)
+	local character = player.Character
+	if not character then
+		return nil, nil
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return character, nil
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		return character, root
+	end
+	return character, nil
+end
+
+local function setHanging(player: Player, value: boolean)
+	local character = player.Character
+	if character then
+		character:SetAttribute("Hanging", value)
+	end
+end
+
+local function clear(player: Player)
+	if hanging[player] then
+		hanging[player] = nil
+		setHanging(player, false)
+	end
+end
+
+-- Seconds this player may hang on one bar. Phase 2 upgrades write the attribute.
+function MonkeyBarService.getGripTime(player: Player): number
+	local value = player:GetAttribute("GripTime")
+	return if typeof(value) == "number" then value else Config.BaseGripTime
+end
+
+-- Makes the player let go right now (grip ran out, teleport, etc.).
+-- `teleportTo` also moves them there on their own client, so the client's
+-- flight code can't put them back where they were.
+function MonkeyBarService.forceRelease(player: Player, teleportTo: CFrame?)
+	clear(player)
+	forceReleaseRemote:FireClient(player, teleportTo)
+end
+
+function MonkeyBarService.isHanging(player: Player): boolean
+	return hanging[player] ~= nil
+end
+
+local function onGrab(player: Player, bar: unknown)
+	-- Never trust what the client sends: check the type, then the facts.
+	if typeof(bar) ~= "Instance" then
+		return
+	end
+	local barPart = bar :: Instance
+	if not barPart:IsA("BasePart") or not CollectionService:HasTag(barPart, Config.BarTag) then
+		return
+	end
+	local course = workspace:FindFirstChild(Config.CourseFolderName)
+	if not course or not barPart:IsDescendantOf(course) then
+		return
+	end
+
+	local now = os.clock()
+	if now - (lastGrabAt[player] or 0) < MIN_GRAB_INTERVAL then
+		return
+	end
+
+	local _, root = getRoot(player)
+	if not root then
+		return
+	end
+
+	local handPos = root.Position + Vector3.yAxis * Config.HangLength
+	local distance = math.min(BarUtil.distance(barPart, handPos), BarUtil.distance(barPart, root.Position))
+	if distance > Config.ServerGrabMaxDistance then
+		-- Too far away to be real. Tell the client to drop it.
+		MonkeyBarService.forceRelease(player)
+		return
+	end
+
+	lastGrabAt[player] = now
+	hanging[player] = { Bar = barPart, StartedAt = now }
+	setHanging(player, true)
+end
+
+local function onRelease(player: Player, _launched: unknown)
+	clear(player)
+end
+
+local function setUpPlayer(player: Player)
+	if player:GetAttribute("GripTime") == nil then
+		player:SetAttribute("GripTime", Config.BaseGripTime)
+	end
+	if player:GetAttribute("LaunchPower") == nil then
+		player:SetAttribute("LaunchPower", Config.BaseLaunchPower)
+	end
+	player.CharacterAdded:Connect(function()
+		hanging[player] = nil
+	end)
+end
+
+function MonkeyBarService.init()
+	forceReleaseRemote = Remotes.get(Remotes.Names.ForceRelease)
+	Remotes.get(Remotes.Names.BarGrab).OnServerEvent:Connect(onGrab)
+	Remotes.get(Remotes.Names.BarRelease).OnServerEvent:Connect(onRelease)
+
+	for _, player in Players:GetPlayers() do
+		setUpPlayer(player)
+	end
+	Players.PlayerAdded:Connect(setUpPlayer)
+	Players.PlayerRemoving:Connect(function(player)
+		hanging[player] = nil
+		lastGrabAt[player] = nil
+	end)
+
+	-- Grip timer: the server's word is final.
+	RunService.Heartbeat:Connect(function()
+		local now = os.clock()
+		for player, state in hanging do
+			local limit = MonkeyBarService.getGripTime(player) + Config.ServerGripTolerance
+			if now - state.StartedAt > limit or not state.Bar.Parent then
+				MonkeyBarService.forceRelease(player)
+			end
+		end
+	end)
+end
+
+return MonkeyBarService
+]]></ProtectedString></Properties></Item></Item></Item><Item class="StarterPlayer" referent="RBX00000013"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts" referent="RBX00000012"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="Folder" referent="RBX00000011"><Properties><string name="Name">Client</string></Properties><Item class="ModuleScript" referent="RBX0000000D"><Properties><string name="Name">HUD</string><ProtectedString name="Source"><![CDATA[--!strict
+-- On-screen UI for Phase 1: grip meter, stage banner, stage-complete popup,
+-- player stats and a controls hint. Built entirely in code.
+-- Location: StarterPlayer > StarterPlayerScripts > Client > HUD (ModuleScript)
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+local HUD = {}
+
+local player = Players.LocalPlayer
+
+local FONT = Enum.Font.FredokaOne
+local PANEL = Color3.fromRGB(28, 24, 48)
+local WHITE = Color3.new(1, 1, 1)
+local GREEN = Color3.fromRGB(80, 235, 120)
+local YELLOW = Color3.fromRGB(255, 210, 60)
+local RED = Color3.fromRGB(255, 70, 90)
+
+local function corner(parent: Instance, radius: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = parent
+end
+
+local function stroke(parent: Instance, color: Color3, thickness: number)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+end
+
+local function label(props: { [string]: any }): TextLabel
+	local t = Instance.new("TextLabel")
+	t.BackgroundTransparency = 1
+	t.Font = FONT
+	t.TextColor3 = WHITE
+	t.TextScaled = true
+	for key, value in props do
+		(t :: any)[key] = value
+	end
+	local textStroke = Instance.new("UIStroke")
+	textStroke.Thickness = 2
+	textStroke.Color = Color3.fromRGB(20, 10, 40)
+	textStroke.Parent = t
+	return t
+end
+
+local function panel(props: { [string]: any }): Frame
+	local f = Instance.new("Frame")
+	f.BackgroundColor3 = PANEL
+	f.BackgroundTransparency = 0.15
+	f.BorderSizePixel = 0
+	for key, value in props do
+		(f :: any)[key] = value
+	end
+	corner(f, 14)
+	stroke(f, Color3.fromRGB(120, 90, 255), 2)
+	return f
+end
+
+-- Green → yellow → red as grip runs out.
+local function gripColor(fraction: number): Color3
+	if fraction > 0.5 then
+		return YELLOW:Lerp(GREEN, (fraction - 0.5) * 2)
+	end
+	return RED:Lerp(YELLOW, fraction * 2)
+end
+
+function HUD.start(controller: any)
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "MonkeyBarsHUD"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	-- ── Grip meter (bottom centre, only while hanging) ──────────────────────
+	local grip = panel({
+		Name = "Grip",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -40),
+		Size = UDim2.fromOffset(340, 58),
+		Visible = false,
+		Parent = gui,
+	})
+	local gripTitle = label({
+		Text = "GRIP",
+		Size = UDim2.new(0, 70, 1, -16),
+		Position = UDim2.fromOffset(12, 8),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = grip,
+	})
+	local track = Instance.new("Frame")
+	track.Name = "Track"
+	track.BackgroundColor3 = Color3.fromRGB(12, 10, 24)
+	track.BorderSizePixel = 0
+	track.Position = UDim2.fromOffset(84, 14)
+	track.Size = UDim2.new(1, -150, 1, -28)
+	track.Parent = grip
+	corner(track, 10)
+	local fill = Instance.new("Frame")
+	fill.Name = "Fill"
+	fill.BackgroundColor3 = GREEN
+	fill.BorderSizePixel = 0
+	fill.Size = UDim2.fromScale(1, 1)
+	fill.Parent = track
+	corner(fill, 10)
+	local shine = Instance.new("UIGradient")
+	shine.Color = ColorSequence.new(WHITE, Color3.fromRGB(200, 200, 200))
+	shine.Rotation = 90
+	shine.Parent = fill
+	local gripSeconds = label({
+		Text = "3.0s",
+		Size = UDim2.new(0, 56, 1, -16),
+		Position = UDim2.new(1, -62, 0, 8),
+		Parent = grip,
+	})
+	local gripScale = Instance.new("UIScale")
+	gripScale.Parent = grip
+
+	-- ── Stage banner (top centre) ───────────────────────────────────────────
+	local banner = panel({
+		Name = "Stage",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 12),
+		Size = UDim2.fromOffset(300, 46),
+		Parent = gui,
+	})
+	local bannerText = label({
+		Text = "STAGE 1",
+		Size = UDim2.new(1, -20, 1, -12),
+		Position = UDim2.fromOffset(10, 6),
+		Parent = banner,
+	})
+
+	-- ── Stats (top right) ───────────────────────────────────────────────────
+	local stats = panel({
+		Name = "Stats",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 12),
+		Size = UDim2.fromOffset(190, 76),
+		Parent = gui,
+	})
+	local gripStat = label({
+		Size = UDim2.new(1, -20, 0.5, -6),
+		Position = UDim2.fromOffset(10, 6),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = GREEN,
+		Parent = stats,
+	})
+	local launchStat = label({
+		Size = UDim2.new(1, -20, 0.5, -6),
+		Position = UDim2.new(0, 10, 0.5, 0),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = Color3.fromRGB(110, 200, 255),
+		Parent = stats,
+	})
+	local function refreshStats()
+		local g = player:GetAttribute("GripTime")
+		local l = player:GetAttribute("LaunchPower")
+		gripStat.Text = string.format("✋ Grip  %.1fs", if typeof(g) == "number" then g else Config.BaseGripTime)
+		launchStat.Text = string.format("🚀 Launch  x%.2f", if typeof(l) == "number" then l else Config.BaseLaunchPower)
+	end
+	player:GetAttributeChangedSignal("GripTime"):Connect(refreshStats)
+	player:GetAttributeChangedSignal("LaunchPower"):Connect(refreshStats)
+	refreshStats()
+
+	-- ── Controls hint (bottom left) ─────────────────────────────────────────
+	local hintText = if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+		then "Jump to catch a bar\nJoystick: swing & shimmy\nLET GO: launch!"
+		else "Jump to catch a bar\nW/S: swing   A/D: shimmy\nSPACE: let go & launch!"
+	local hint = panel({
+		Name = "Hint",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 12, 1, -12),
+		Size = UDim2.fromOffset(230, 78),
+		BackgroundTransparency = 0.35,
+		Parent = gui,
+	})
+	label({
+		Text = hintText,
+		TextScaled = false,
+		TextSize = 17,
+		Size = UDim2.new(1, -20, 1, -12),
+		Position = UDim2.fromOffset(10, 6),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		Parent = hint,
+	})
+
+	-- ── Stage complete popup (centre) ───────────────────────────────────────
+	local popup = label({
+		Name = "Popup",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.32),
+		Size = UDim2.fromOffset(560, 80),
+		Text = "",
+		TextColor3 = YELLOW,
+		Visible = false,
+		Parent = gui,
+	})
+	local popupScale = Instance.new("UIScale")
+	popupScale.Parent = popup
+	local popupToken = 0
+	local function showPopup(text: string)
+		popupToken += 1
+		local token = popupToken
+		popup.Text = text
+		popup.Visible = true
+		popupScale.Scale = 0.3
+		TweenService:Create(popupScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+		task.delay(2.2, function()
+			if token == popupToken then
+				popup.Visible = false
+			end
+		end)
+	end
+
+	Remotes.get(Remotes.Names.StageReached).OnClientEvent:Connect(function(index: number, name: string)
+		bannerText.Text = string.format("STAGE %d · %s", index, string.upper(name))
+	end)
+	Remotes.get(Remotes.Names.StageCompleted).OnClientEvent:Connect(function(index: number, _name: string)
+		showPopup(string.format("STAGE %d COMPLETE! 🎉", index))
+	end)
+
+	-- ── Per-frame grip meter ────────────────────────────────────────────────
+	local wasHanging = false
+	RunService.RenderStepped:Connect(function()
+		local isHanging, fraction, secondsLeft = controller.getGrip()
+		if isHanging ~= wasHanging then
+			wasHanging = isHanging
+			grip.Visible = isHanging
+			if isHanging then
+				gripScale.Scale = 0.85
+				TweenService:Create(gripScale, TweenInfo.new(0.15, Enum.EasingStyle.Back), { Scale = 1 }):Play()
+			end
+		end
+		if isHanging then
+			local color = gripColor(fraction)
+			fill.Size = UDim2.fromScale(fraction, 1)
+			fill.BackgroundColor3 = color
+			gripTitle.TextColor3 = color
+			gripSeconds.Text = string.format("%.1fs", secondsLeft)
+			-- Shake when almost out of grip.
+			if fraction < 0.25 then
+				local t = os.clock() * 40
+				grip.Position = UDim2.new(0.5, math.sin(t) * 3, 1, -40)
+			else
+				grip.Position = UDim2.new(0.5, 0, 1, -40)
+			end
+		end
+	end)
+end
+
+return HUD
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000E"><Properties><string name="Name">HangPose</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Raises characters' arms over their heads while they hang on a bar.
+-- Location: StarterPlayer > StarterPlayerScripts > Client > HangPose (ModuleScript)
+--
+-- No animation upload needed: we turn the shoulder joints (Motor6D.C0) while
+-- the character's "Hanging" attribute is true. Every client does this for
+-- every character, so all players see each other hanging properly.
+-- Works with both R15 and R6 rigs.
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+
+local HangPose = {}
+
+type Joint = { Motor: Motor6D, Rest: CFrame, Raised: CFrame }
+
+local function findJoints(character: Model): { Joint }
+	local joints: { Joint } = {}
+	local function add(motor: Instance?, raise: CFrame)
+		if motor and motor:IsA("Motor6D") then
+			table.insert(joints, { Motor = motor, Rest = motor.C0, Raised = motor.C0 * raise })
+		end
+	end
+
+	local rightArm = character:FindFirstChild("RightUpperArm")
+	local leftArm = character:FindFirstChild("LeftUpperArm")
+	if rightArm or leftArm then
+		-- R15: shoulder frames line up with the torso, so turning half a circle
+		-- about X swings the arm from down to straight up (slightly spread).
+		add(rightArm and rightArm:FindFirstChild("RightShoulder"), CFrame.Angles(math.pi, 0, -0.12))
+		add(leftArm and leftArm:FindFirstChild("LeftShoulder"), CFrame.Angles(math.pi, 0, 0.12))
+	else
+		-- R6: the shoulder's swing axis is its local Z.
+		local torso = character:FindFirstChild("Torso")
+		add(torso and torso:FindFirstChild("Right Shoulder"), CFrame.Angles(0, 0, math.pi))
+		add(torso and torso:FindFirstChild("Left Shoulder"), CFrame.Angles(0, 0, -math.pi))
+	end
+	return joints
+end
+
+local function watchCharacter(character: Model)
+	-- Joints are created as the rig loads; wait briefly for them.
+	local joints: { Joint } = {}
+	for _ = 1, 50 do
+		joints = findJoints(character)
+		if #joints >= 2 then
+			break
+		end
+		task.wait(0.1)
+	end
+	if #joints == 0 then
+		return
+	end
+
+	local info = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local function apply()
+		local raised = character:GetAttribute("Hanging") == true
+		for _, joint in joints do
+			if joint.Motor.Parent then
+				TweenService:Create(joint.Motor, info, { C0 = if raised then joint.Raised else joint.Rest }):Play()
+			end
+		end
+	end
+	character:GetAttributeChangedSignal("Hanging"):Connect(apply)
+	apply()
+end
+
+local function watchPlayer(player: Player)
+	if player.Character then
+		task.spawn(watchCharacter, player.Character)
+	end
+	player.CharacterAdded:Connect(watchCharacter)
+end
+
+function HangPose.start()
+	for _, player in Players:GetPlayers() do
+		watchPlayer(player)
+	end
+	Players.PlayerAdded:Connect(watchPlayer)
+end
+
+return HangPose
+]]></ProtectedString></Properties></Item><Item class="LocalScript" referent="RBX0000000F"><Properties><string name="Name">Main</string><ProtectedString name="Source"><![CDATA[--!strict
+-- Client entry point. Starts every client system.
+-- Location: StarterPlayer > StarterPlayerScripts > Client > Main (LocalScript)
+
+local MonkeyBarController = require(script.Parent:WaitForChild("MonkeyBarController"))
+local HangPose = require(script.Parent:WaitForChild("HangPose"))
+local HUD = require(script.Parent:WaitForChild("HUD"))
+
+MonkeyBarController.start()
+HangPose.start()
+HUD.start(MonkeyBarController)
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000010"><Properties><string name="Name">MonkeyBarController</string><ProtectedString name="Source"><![CDATA[--!strict
+-- The monkey bar mechanics: catching bars, swinging, letting go, and flying.
+-- Location: StarterPlayer > StarterPlayerScripts > Client > MonkeyBarController (ModuleScript)
+--
+-- The local player's character has three modes:
+--   Normal  - a regular Roblox humanoid (walking, jumping). Jump near a bar to catch it.
+--   Hanging - the character is a pendulum under the bar. We work out the swing
+--             ourselves each frame, so it is smooth and the same for everyone.
+--   Flying  - after letting go we run our own arc (custom gravity + steering)
+--             until you catch another bar or land.
+--
+-- Controls (work on keyboard, gamepad and touch):
+--   Move forward/back  : pump the swing      Move left/right : shimmy along the bar
+--   Jump (Space / A / LET GO button) : let go and launch
+
+local CollectionService = game:GetService("CollectionService")
+local ContextActionService = game:GetService("ContextActionService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local BarUtil = require(Shared:WaitForChild("BarUtil"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+type Mode = "Normal" | "Hanging" | "Flying"
+
+local Controller = {}
+
+local player = Players.LocalPlayer
+local UP = Vector3.yAxis
+local RELEASE_ACTION = "MonkeyBarRelease"
+
+-- Character references
+local character: Model? = nil
+local humanoid: Humanoid? = nil
+local root: BasePart? = nil
+
+-- Mode and swing state
+local mode: Mode = "Normal"
+local bar: BasePart? = nil
+local forward = Vector3.zAxis -- direction we swing and launch toward
+local theta = 0 -- swing angle (radians), 0 = straight down, + = forward
+local omega = 0 -- swing speed (radians/s)
+local along = 0 -- hand position along the bar, from its centre
+local holdStart = 0
+local blendTime = 0
+local blendFrom = CFrame.identity
+
+-- Flight state
+local flightPos = Vector3.zero
+local flightVel = Vector3.zero
+local flightStart = 0
+local steerUsed = 0
+
+-- Catch rules
+local lastBar: BasePart? = nil -- can't re-catch the bar you just let go of until you land
+local lastReleaseAt = 0
+local prevHand: Vector3? = nil
+
+local bars: { [BasePart]: boolean } = {}
+local castParams = RaycastParams.new()
+castParams.FilterType = Enum.RaycastFilterType.Exclude
+castParams.RespectCanCollide = true -- bars and rails don't collide, so they're ignored too
+
+local controls: any = nil
+local grabRemote: RemoteEvent
+local releaseRemote: RemoteEvent
+
+local grabSound: Sound
+local launchSound: Sound
+
+-- ── Helpers ─────────────────────────────────────────────────────────────────
+
+local function getControls(): any
+	if controls == nil then
+		local ok, result = pcall(function()
+			local playerModule = require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule") :: any)
+			return playerModule:GetControls()
+		end)
+		controls = if ok then result else false
+	end
+	return controls
+end
+
+-- Movement input in world space, relative to the camera (like normal walking).
+local function getMoveWorld(): Vector3
+	local c = getControls()
+	if not c then
+		return Vector3.zero
+	end
+	local move: Vector3 = c:GetMoveVector()
+	if move.Magnitude < 0.05 then
+		return Vector3.zero
+	end
+	local camera = workspace.CurrentCamera
+	local look = camera.CFrame.LookVector
+	local right = camera.CFrame.RightVector
+	local flatLook = Vector3.new(look.X, 0, look.Z)
+	local flatRight = Vector3.new(right.X, 0, right.Z)
+	if flatLook.Magnitude < 1e-3 or flatRight.Magnitude < 1e-3 then
+		return Vector3.zero
+	end
+	local world = flatRight.Unit * move.X - flatLook.Unit * move.Z
+	return if world.Magnitude > 1 then world.Unit else world
+end
+
+local function flat(v: Vector3, fallback: Vector3): Vector3
+	local f = Vector3.new(v.X, 0, v.Z)
+	return if f.Magnitude > 1e-3 then f.Unit else fallback
+end
+
+local function gripTime(): number
+	local value = player:GetAttribute("GripTime")
+	return if typeof(value) == "number" then value else Config.BaseGripTime
+end
+
+local function launchPower(): number
+	local value = player:GetAttribute("LaunchPower")
+	return if typeof(value) == "number" then value else Config.BaseLaunchPower
+end
+
+local function makeSound(id: string, volume: number): Sound
+	local sound = Instance.new("Sound")
+	sound.SoundId = id
+	sound.Volume = volume
+	sound.Parent = SoundService
+	return sound
+end
+
+local function fovKick()
+	local camera = workspace.CurrentCamera
+	local base = 70
+	camera.FieldOfView = base
+	local out = TweenService:Create(
+		camera,
+		TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ FieldOfView = base + 9 }
+	)
+	out:Play()
+	out.Completed:Once(function()
+		TweenService:Create(camera, TweenInfo.new(0.5, Enum.EasingStyle.Sine), { FieldOfView = base }):Play()
+	end)
+end
+
+local function setPhysicsState()
+	if humanoid and humanoid:GetState() ~= Enum.HumanoidStateType.Physics then
+		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+	end
+end
+
+-- Pendulum position and facing for the current swing.
+local function swingCFrame(currentBar: BasePart): (CFrame, Vector3)
+	local L = Config.HangLength
+	local pivot = currentBar.CFrame:PointToWorldSpace(Vector3.new(along, 0, 0))
+	local s, c = math.sin(theta), math.cos(theta)
+	local pos = pivot + forward * (L * s) - UP * (L * c)
+	local tangent = forward * c + UP * s -- direction of travel for +omega
+	local bodyUp = UP * c - forward * s -- points from body to the bar
+	return CFrame.lookAt(pos, pos + tangent, bodyUp), tangent
+end
+
+-- ── Mode changes ────────────────────────────────────────────────────────────
+
+local releaseBar: (launched: boolean) -> ()
+
+local function endFlight(velocity: Vector3)
+	if mode ~= "Flying" then
+		return
+	end
+	mode = "Normal"
+	prevHand = nil
+	if humanoid and root then
+		humanoid.AutoRotate = true
+		root.AssemblyLinearVelocity = velocity
+		root.AssemblyAngularVelocity = Vector3.zero
+		humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+	end
+end
+
+local function startFlight(velocity: Vector3, facing: Vector3)
+	if not root then
+		return
+	end
+	mode = "Flying"
+	flightPos = root.Position
+	flightVel = velocity
+	flightStart = os.clock()
+	steerUsed = 0
+	prevHand = nil
+	local heading = flat(velocity, flat(facing, Vector3.zAxis))
+	root.CFrame = CFrame.lookAt(flightPos, flightPos + heading)
+	root.AssemblyLinearVelocity = velocity
+	root.AssemblyAngularVelocity = Vector3.zero
+end
+
+local function onReleaseAction(_name: string, state: Enum.UserInputState, _input: InputObject): Enum.ContextActionResult
+	if state == Enum.UserInputState.Begin and mode == "Hanging" and os.clock() - holdStart > 0.08 then
+		releaseBar(true)
+	end
+	return Enum.ContextActionResult.Sink
+end
+
+local function grab(target: BasePart)
+	if not (humanoid and root and character) then
+		return
+	end
+	local velocity = if mode == "Flying" then flightVel else root.AssemblyLinearVelocity
+	local hint = flat(velocity, flat(root.CFrame.LookVector, Vector3.zAxis))
+	if Vector3.new(velocity.X, 0, velocity.Z).Magnitude < 2 then
+		hint = flat(root.CFrame.LookVector, hint)
+	end
+
+	forward = BarUtil.swingForward(target, hint)
+	local pivot, offset = BarUtil.closestPoint(target, root.Position)
+	local limit = math.max(target.Size.X / 2 - 0.8, 0)
+	along = math.clamp(offset, -limit, limit)
+
+	-- Start the swing where the body already is, carrying its momentum.
+	local d = root.Position - pivot
+	local maxStart = math.rad(70)
+	theta = math.clamp(math.atan2(d:Dot(forward), -d.Y), -maxStart, maxStart)
+	local tangent = forward * math.cos(theta) + UP * math.sin(theta)
+	omega = math.clamp(velocity:Dot(tangent) / Config.HangLength, -9, 9)
+
+	mode = "Hanging"
+	bar = target
+	holdStart = os.clock()
+	blendTime = 0
+	blendFrom = root.CFrame
+	prevHand = nil
+
+	humanoid.AutoRotate = false
+	setPhysicsState()
+	character:SetAttribute("Hanging", true) -- instant arm pose locally; the server sets it for everyone
+	grabSound:Play()
+
+	ContextActionService:BindActionAtPriority(
+		RELEASE_ACTION,
+		onReleaseAction,
+		true,
+		Enum.ContextActionPriority.High.Value,
+		Enum.KeyCode.Space,
+		Enum.KeyCode.ButtonA
+	)
+	ContextActionService:SetTitle(RELEASE_ACTION, "LET GO")
+	ContextActionService:SetPosition(RELEASE_ACTION, UDim2.new(1, -150, 1, -150))
+
+	grabRemote:FireServer(target)
+end
+
+releaseBar = function(launched: boolean)
+	if mode ~= "Hanging" then
+		return
+	end
+	local currentBar = bar
+	local tangent = forward * math.cos(theta) + UP * math.sin(theta)
+	local velocity = tangent * (Config.HangLength * omega * Config.MomentumCarry)
+	local facing = forward
+
+	if launched then
+		-- Hold back while letting go to launch backwards instead.
+		if getMoveWorld():Dot(forward) < -0.5 then
+			facing = -forward
+		end
+		-- Launch power scales distance fully, and height more gently, so
+		-- upgraded players go far without shooting into the sky.
+		local power = launchPower()
+		velocity += facing * (Config.LaunchForward * power) + UP * (Config.LaunchUp * math.sqrt(power))
+		launchSound:Play()
+		fovKick()
+	end
+
+	mode = "Normal" -- startFlight switches to Flying
+	bar = nil
+	lastBar = currentBar
+	lastReleaseAt = os.clock()
+	ContextActionService:UnbindAction(RELEASE_ACTION)
+	if character then
+		character:SetAttribute("Hanging", false)
+	end
+	releaseRemote:FireServer(launched)
+
+	-- Stand upright before flying.
+	if root then
+		local pos = root.Position
+		root.CFrame = CFrame.lookAt(pos, pos + flat(facing, Vector3.zAxis))
+	end
+	startFlight(velocity, facing)
+end
+
+-- Catch the closest bar the hands are touching. `fromHand`→`toHand` is the
+-- hands' path this frame, so fast players can't fly straight through a bar.
+local function tryGrab(fromHand: Vector3, toHand: Vector3): boolean
+	if os.clock() - lastReleaseAt < Config.RegrabCooldown then
+		return false
+	end
+	local mid = (fromHand + toHand) / 2
+	local best: BasePart? = nil
+	local bestDistance = Config.GrabRadius
+	for candidate in bars do
+		if candidate ~= lastBar and candidate.Parent then
+			local d = math.min(BarUtil.distance(candidate, toHand), BarUtil.distance(candidate, mid))
+			if d < bestDistance then
+				best, bestDistance = candidate, d
+			end
+		end
+	end
+	if best then
+		grab(best)
+		return true
+	end
+	return false
+end
+
+-- ── Per-frame updates ───────────────────────────────────────────────────────
+
+local function updateNormal()
+	if not (humanoid and root) then
+		return
+	end
+	if humanoid.FloorMaterial ~= Enum.Material.Air then
+		lastBar = nil -- touching the ground resets the "same bar" rule
+		prevHand = nil
+		return
+	end
+	local state = humanoid:GetState()
+	if state ~= Enum.HumanoidStateType.Jumping and state ~= Enum.HumanoidStateType.Freefall then
+		prevHand = nil
+		return
+	end
+	local hand = root.Position + UP * Config.HangLength
+	tryGrab(prevHand or hand, hand)
+	prevHand = hand
+end
+
+local function updateHanging(dt: number)
+	local currentBar = bar
+	if not (root and currentBar and currentBar.Parent) then
+		releaseBar(false)
+		return
+	end
+	setPhysicsState()
+
+	local move = getMoveWorld()
+	local axis = currentBar.CFrame.RightVector
+	local pushForward = move:Dot(forward)
+	local pushSide = move:Dot(axis)
+
+	-- Pumping: pushing the way you're already moving adds a lot of energy,
+	-- pushing against it adds a little. Holding forward builds a big swing.
+	local pump = 0
+	if math.abs(pushForward) > 0.1 then
+		local withMotion = omega * pushForward >= 0 or math.abs(omega) < 0.6
+		pump = Config.PumpStrength * pushForward * (if withMotion then 1 else 0.35)
+	end
+
+	local L = Config.HangLength
+	local alpha = -(Config.SwingGravity / L) * math.sin(theta) - Config.SwingDamping * omega + pump
+	omega += alpha * dt
+	theta += omega * dt
+	local maxAngle = math.rad(Config.MaxSwingAngle)
+	if theta > maxAngle then
+		theta = maxAngle
+		omega = math.min(omega, 0)
+	elseif theta < -maxAngle then
+		theta = -maxAngle
+		omega = math.max(omega, 0)
+	end
+
+	local limit = math.max(currentBar.Size.X / 2 - 0.8, 0)
+	along = math.clamp(along + pushSide * Config.ShimmySpeed * dt, -limit, limit)
+
+	local target, tangent = swingCFrame(currentBar)
+	local cf = target
+	if blendTime < Config.GrabBlendTime then
+		blendTime += dt
+		local k = math.clamp(blendTime / Config.GrabBlendTime, 0, 1)
+		k = k * k * (3 - 2 * k) -- smoothstep
+		cf = blendFrom:Lerp(target, k)
+	end
+	root.CFrame = cf
+	root.AssemblyLinearVelocity = tangent * (L * omega)
+	root.AssemblyAngularVelocity = Vector3.zero
+
+	if os.clock() - holdStart >= gripTime() then
+		releaseBar(false) -- grip gave out: drop with whatever swing you had
+	end
+end
+
+local function updateFlying(dt: number)
+	if not root then
+		return
+	end
+	setPhysicsState()
+
+	local heading = flat(flightVel, flat(root.CFrame.LookVector, Vector3.zAxis))
+	local side = heading:Cross(UP) -- to the right of the heading
+
+	-- A little sideways steering to line up with the next bar.
+	local steer = getMoveWorld():Dot(side)
+	if math.abs(steer) > 0.1 then
+		local wanted = math.clamp(steerUsed + steer * Config.AirSteer * dt, -Config.AirSteerMax, Config.AirSteerMax)
+		flightVel += side * (wanted - steerUsed)
+		steerUsed = wanted
+	end
+
+	flightVel -= UP * (Config.FlightGravity * dt)
+	local delta = flightVel * dt
+
+	-- Sphere covering legs to chest, so we land on platforms and stop at walls.
+	if delta.Magnitude > 1e-4 then
+		local hit = workspace:Spherecast(flightPos - UP, 2, delta, castParams)
+		if hit then
+			local stopAt = flightPos + delta.Unit * math.max(hit.Distance - 0.05, 0)
+			root.CFrame = CFrame.lookAt(stopAt, stopAt + heading)
+			if hit.Normal.Y > 0.55 then
+				endFlight(Vector3.new(flightVel.X * 0.4, math.min(flightVel.Y, 0) * 0.2, flightVel.Z * 0.4))
+			else
+				local slide = flightVel - hit.Normal * flightVel:Dot(hit.Normal)
+				endFlight(slide * 0.5)
+			end
+			return
+		end
+	end
+
+	local fromHand = flightPos + UP * Config.HangLength
+	flightPos += delta
+	local toHand = flightPos + UP * Config.HangLength
+
+	root.CFrame = CFrame.lookAt(flightPos, flightPos + heading)
+	root.AssemblyLinearVelocity = flightVel
+	root.AssemblyAngularVelocity = Vector3.zero
+
+	if tryGrab(fromHand, toHand) then
+		return
+	end
+	if os.clock() - flightStart > 6 then
+		endFlight(flightVel)
+	end
+end
+
+local function onStep(dt: number)
+	if not (humanoid and root) or humanoid.Health <= 0 then
+		return
+	end
+	dt = math.min(dt, 1 / 20) -- don't explode after a lag spike
+	if mode == "Hanging" then
+		updateHanging(dt)
+	elseif mode == "Flying" then
+		updateFlying(dt)
+	else
+		updateNormal()
+	end
+end
+
+-- ── Setup ───────────────────────────────────────────────────────────────────
+
+local function resetState()
+	if mode == "Hanging" then
+		ContextActionService:UnbindAction(RELEASE_ACTION)
+	end
+	mode = "Normal"
+	bar = nil
+	lastBar = nil
+	prevHand = nil
+end
+
+local function onCharacterAdded(newCharacter: Model)
+	resetState()
+	character = newCharacter
+	humanoid = newCharacter:WaitForChild("Humanoid") :: Humanoid
+	root = newCharacter:WaitForChild("HumanoidRootPart") :: BasePart
+	castParams.FilterDescendantsInstances = { newCharacter }
+	local thisHumanoid = humanoid :: Humanoid
+	thisHumanoid.Died:Connect(function()
+		if humanoid == thisHumanoid then
+			resetState()
+		end
+	end)
+end
+
+local function onForceRelease(teleportTo: unknown)
+	if mode == "Hanging" then
+		releaseBar(false)
+	end
+	if typeof(teleportTo) == "CFrame" and character and root then
+		endFlight(Vector3.zero)
+		mode = "Normal"
+		lastBar = nil
+		character:PivotTo(teleportTo)
+		root.AssemblyLinearVelocity = Vector3.zero
+		if humanoid then
+			humanoid.AutoRotate = true
+			humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+		end
+	end
+end
+
+-- For the UI: (isHanging, fraction of grip left 0..1, seconds left)
+function Controller.getGrip(): (boolean, number, number)
+	if mode ~= "Hanging" then
+		return false, 1, gripTime()
+	end
+	local total = gripTime()
+	local left = math.max(total - (os.clock() - holdStart), 0)
+	return true, left / total, left
+end
+
+function Controller.getMode(): Mode
+	return mode
+end
+
+function Controller.start()
+	grabRemote = Remotes.get(Remotes.Names.BarGrab)
+	releaseRemote = Remotes.get(Remotes.Names.BarRelease)
+	Remotes.get(Remotes.Names.ForceRelease).OnClientEvent:Connect(onForceRelease)
+
+	grabSound = makeSound("rbxasset://sounds/clickfast.wav", 0.6)
+	launchSound = makeSound("rbxasset://sounds/swoosh.wav", 0.7)
+
+	local function addBar(instance: Instance)
+		if instance:IsA("BasePart") then
+			bars[instance] = true
+		end
+	end
+	for _, instance in CollectionService:GetTagged(Config.BarTag) do
+		addBar(instance)
+	end
+	CollectionService:GetInstanceAddedSignal(Config.BarTag):Connect(addBar)
+	CollectionService:GetInstanceRemovedSignal(Config.BarTag):Connect(function(instance)
+		bars[instance :: BasePart] = nil
+	end)
+
+	if player.Character then
+		task.spawn(onCharacterAdded, player.Character)
+	end
+	player.CharacterAdded:Connect(onCharacterAdded)
+
+	-- Touch players: the jump button also lets go (the LET GO button is the main one).
+	UserInputService.JumpRequest:Connect(function()
+		if UserInputService.TouchEnabled and mode == "Hanging" and os.clock() - holdStart > 0.25 then
+			releaseBar(true)
+		end
+	end)
+
+	RunService.PreSimulation:Connect(onStep)
+end
+
+return Controller
+]]></ProtectedString></Properties></Item></Item></Item></Item></roblox>

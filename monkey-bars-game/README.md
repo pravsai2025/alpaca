@@ -21,7 +21,15 @@ It is built in phases. Each phase leaves a game you can play.
 You don't place any parts by hand. The server script builds the whole course,
 the RemoteEvents and the UI when the game starts.
 
-### Option A: Rojo (recommended)
+### Easiest: open the ready-made place file
+
+Double-click `MonkeyBars.rbxlx`, or in Studio use **File → Open from File**, then press **Play**.
+Every script is already inside. After changing the code, rebuild the file with:
+```bash
+python3 tools/build_place.py
+```
+
+### Option A: Rojo
 
 1. Install [Rojo](https://rojo.space/docs/v7/getting-started/installation/) and its Studio plugin.
 2. In this folder, run:
