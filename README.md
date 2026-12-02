@@ -1,4 +1,4 @@
-# Game Hub
+# Apex Hub
 
 A browser-game portal for your own games, in black, red and orange: a top bar with search
 and a *Random* button, a sidebar with Home, Recently played, Favourites, New and your

@@ -4,7 +4,7 @@
 // =============================================================================
 
 window.SITE = {
-  name: 'Game Hub',                                   // shown in the top bar and the browser tab
+  name: 'Apex Hub',                                   // shown in the top bar and the browser tab
   tagline: 'Free games to play right in your browser.',
   footer: 'All games made by me. Play free in your browser.',
   comingSoon: true,                                   // fill empty space with "Coming soon" tiles (set false to hide them)

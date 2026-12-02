@@ -1,7 +1,7 @@
 // Game portal: builds the top bar, sidebar, home page and game pages from games.js.
 // Plain script (no modules), so it also opens straight from disk.
 (function () {
-  const SITE = Object.assign({ name: 'Game Hub', tagline: '', footer: '', comingSoon: true }, window.SITE || {});
+  const SITE = Object.assign({ name: 'Apex Hub', tagline: '', footer: '', comingSoon: true }, window.SITE || {});
   const GAMES = (window.GAMES || []).filter(g => g && g.id && g.title && g.path);
   const byId = id => GAMES.find(g => g.id === id);
   const $ = id => document.getElementById(id);
