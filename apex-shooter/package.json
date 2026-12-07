@@ -1,0 +1,10 @@
+{
+  "name": "apex-shooter",
+  "version": "1.0.0",
+  "description": "Apex Shooter - a first-person arena shooter that runs in the browser (Three.js)",
+  "private": true,
+  "scripts": {
+    "start": "npx --yes http-server . -p 8080 -c-1 -o"
+  },
+  "license": "MIT"
+}

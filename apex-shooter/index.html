@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Apex Shooter</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- In-game HUD -->
+  <div id="hud" class="hidden">
+    <div id="crosshair"><span class="t"></span><span class="b"></span><span class="l"></span><span class="r"></span><i></i></div>
+    <div id="hitmarker"></div>
+    <div id="damage-vignette"></div>
+    <div id="low-health"></div>
+    <div id="dmg-indicator"><div class="arc"></div></div>
+
+    <div class="panel top-left"><div class="label">SCORE</div><div id="score" class="big">0</div></div>
+    <div class="panel top-center"><div id="wave">GET READY</div><div id="enemies-left" class="label">0 HOSTILES</div></div>
+    <div class="panel top-right"><div class="label">KILLS</div><div id="kills" class="big">0</div></div>
+
+    <div id="banner-wrap"><div id="banner"></div><div id="banner-sub"></div></div>
+    <div id="feed"></div>
+
+    <div class="panel bottom-left">
+      <div class="label">HEALTH</div>
+      <div id="health-num" class="big">100</div>
+      <div class="bar"><div id="health-fill"></div></div>
+    </div>
+    <div class="panel bottom-right">
+      <div id="weapon-name"></div>
+      <div class="ammo"><span id="ammo-cur">30</span><span id="ammo-max">/ 30</span></div>
+      <div id="reload-hint"></div>
+      <div class="slots"><span class="slot active">1 RIFLE</span><span class="slot">2 SHOTGUN</span></div>
+    </div>
+  </div>
+
+  <!-- Main menu -->
+  <div id="menu" class="overlay">
+    <div class="card">
+      <h1>APEX <span>SHOOTER</span></h1>
+      <p class="tag">Arena survival. Hold the line against endless robot waves.</p>
+      <button id="play-btn" class="btn">DEPLOY</button>
+      <div class="controls">
+        <div><kbd>W A S D</kbd> Move</div>
+        <div><kbd>Mouse</kbd> Look</div>
+        <div><kbd>Left click</kbd> Fire</div>
+        <div><kbd>Right click</kbd> Aim down sights</div>
+        <div><kbd>Shift</kbd> Sprint</div>
+        <div><kbd>Space</kbd> Jump</div>
+        <div><kbd>R</kbd> Reload</div>
+        <div><kbd>1 / 2 / Wheel</kbd> Switch weapon</div>
+        <div><kbd>M</kbd> Mute</div>
+        <div><kbd>Esc</kbd> Pause</div>
+      </div>
+      <p class="best">BEST SCORE: <b id="best-score">0</b></p>
+    </div>
+  </div>
+
+  <div id="pause" class="overlay hidden">
+    <div class="card small">
+      <h2>PAUSED</h2>
+      <button id="resume-btn" class="btn">RESUME</button>
+      <button id="quit-btn" class="btn ghost">MAIN MENU</button>
+    </div>
+  </div>
+
+  <div id="gameover" class="overlay hidden">
+    <div class="card small">
+      <h2 class="danger">YOU WERE ELIMINATED</h2>
+      <div class="stats">
+        <div><span class="label">SCORE</span><b id="go-score">0</b></div>
+        <div><span class="label">WAVE</span><b id="go-wave">0</b></div>
+        <div><span class="label">KILLS</span><b id="go-kills">0</b></div>
+      </div>
+      <p id="go-best" class="best"></p>
+      <button id="again-btn" class="btn">PLAY AGAIN</button>
+      <button id="menu-btn" class="btn ghost">MAIN MENU</button>
+    </div>
+  </div>
+
+  <div id="lock-hint" class="hidden">Click to capture the mouse</div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
