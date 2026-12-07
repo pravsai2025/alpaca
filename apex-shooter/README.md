@@ -14,6 +14,7 @@ Pick one:
 2. **F5 / Run and Debug.** Choose **Play Apex Shooter (Chrome)**. This starts a local server and opens Chrome
    with the debugger attached, so you can set breakpoints in `src/`.
 3. **Terminal.** From the `apex-shooter` folder run `npm start` (requires Node.js).
+   On Windows PowerShell, if you get *"running scripts is disabled on this system"*, run `npm.cmd start` instead.
 
 Click **DEPLOY** to play. Press **Esc** to pause.
 

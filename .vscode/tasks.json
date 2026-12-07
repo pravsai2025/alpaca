@@ -5,6 +5,7 @@
       "label": "Apex Shooter: start server",
       "type": "shell",
       "command": "npx --yes http-server . -p 8080 -c-1",
+      "windows": { "command": "npx.cmd --yes http-server . -p 8080 -c-1" },
       "options": { "cwd": "${workspaceFolder}/apex-shooter" },
       "isBackground": true,
       "problemMatcher": {
