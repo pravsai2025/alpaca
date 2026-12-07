@@ -123,8 +123,8 @@ export class Drive {
     world.id = def.id;
     if (world.road) {
       // single-player traffic thinks for itself; online traffic runs on the shared server clock so everyone sees the same cars
-      if (!world.traffic) { world.traffic = new Traffic(world.road); world.group.add(world.traffic.group); }
-      if (opts.net && !world.trafficSync) { world.trafficSync = new Traffic(world.road, { sync: true }); world.group.add(world.trafficSync.group); }
+      if (!world.traffic) { world.traffic = new Traffic(world.road, { night: world.night }); world.group.add(world.traffic.group); }
+      if (opts.net && !world.trafficSync) { world.trafficSync = new Traffic(world.road, { sync: true, night: world.night }); world.group.add(world.trafficSync.group); }
       this.traffic = opts.net ? world.trafficSync : world.traffic;
       world.traffic.group.visible = !opts.net; if (world.trafficSync) world.trafficSync.group.visible = !!opts.net;
       if (opts.net) this.traffic.seed(opts.net.seed);
@@ -133,6 +133,8 @@ export class Drive {
     stage.scene.add(world.group);
     stage.driving = true; stage.garageRoot.visible = false; stage.controls.enabled = false;
     stage.scene.environment = world.env; stage.scene.fog = world.fog; stage.scene.background = world.fog.color;
+    // each world sets its own exposure and reflection strength so day and night both read naturally
+    const look = world.look || {}; stage.renderer.toneMappingExposure = look.exposure ?? 1.05; stage.scene.environmentIntensity = look.env ?? 1;
     stage.camera.far = 4000; stage.resize();
     world.sun.castShadow = true; world.sun.shadow.mapSize.set(2048, 2048);
     Object.assign(world.sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 190 });
@@ -192,6 +194,7 @@ export class Drive {
     stage.scene.remove(this.world.group);
     stage.driving = false; stage.garageRoot.visible = true; stage.controls.enabled = true;
     stage.scene.environment = stage.garageEnv; stage.scene.fog = stage.garageFog; stage.scene.background = stage.garageBg;
+    stage.renderer.toneMappingExposure = 1.05; stage.scene.environmentIntensity = 1;
     stage.camera.far = 120; stage.camera.fov = 34; stage.resize();
     car.root.position.set(0, 0.05, 0); car.root.rotation.set(0, 0, 0); car.dynRoll = car.dynPitch = 0;
     for (const p of car.wheels) p.rotation.y = 0;

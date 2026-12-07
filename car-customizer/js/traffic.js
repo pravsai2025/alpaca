@@ -6,64 +6,30 @@
 // recycled ahead of / behind the player so the road is always populated without
 // simulating the whole loop.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TYPES, SLOTS, modelGeometry, makeMaterials, colorFor } from './trafficcars.js';
 
-const TYPES = [
-  { id: 'sedan', n: 26, len: 4.5, wid: 1.8, vMul: 1 },
-  { id: 'van', n: 12, len: 5.0, wid: 1.95, vMul: 0.93 },
-  { id: 'truck', n: 8, len: 10.4, wid: 2.5, vMul: 0.8 },
-];
-const COLORS = [0xe8e8ea, 0xc9ccd1, 0x8a8f98, 0x2b2e34, 0x101114, 0x1d4ed8, 0xb91c1c, 0x0f7a4f, 0xd6c7a1, 0x7c3aed, 0xf2c100, 0x5c4033];
 const AHEAD = 620, BEHIND = 230;
-
-function box(w, h, d, x, y, z, taper = 1) {
-  const g = new THREE.BoxGeometry(w, h, d);
-  if (taper !== 1) { const p = g.attributes.position; for (let i = 0; i < p.count; i++) if (p.getY(i) > 0) p.setX(i, p.getX(i) * taper); }
-  g.translate(x, y, z); return g;
-}
-function wheels(r, w, xs, z) {
-  const out = [];
-  for (const x of xs) for (const s of [1, -1]) { const c = new THREE.CylinderGeometry(r, r, w, 12); c.rotateX(Math.PI / 2); c.translate(x, r, s * z); out.push(c); }
-  return out;
-}
-/** Geometry parts (x forward) for one vehicle type: [paint, dark, tail lights, head lights]. */
-function parts(id) {
-  const M = g => mergeGeometries(g.map(x => x.index ? x.toNonIndexed() : x));
-  if (id === 'sedan') return [
-    M([box(4.5, 0.62, 1.8, 0, 0.56, 0)]),
-    M([box(2.5, 0.52, 1.58, -0.25, 1.12, 0, 0.72), ...wheels(0.32, 0.24, [1.4, -1.4], 0.82)]),
-    M([box(0.06, 0.14, 0.42, -2.26, 0.68, 0.6), box(0.06, 0.14, 0.42, -2.26, 0.68, -0.6)]),
-    M([box(0.06, 0.13, 0.36, 2.26, 0.62, 0.62), box(0.06, 0.13, 0.36, 2.26, 0.62, -0.62)]),
-  ];
-  if (id === 'van') return [
-    M([box(5.0, 1.05, 1.95, 0, 0.82, 0)]),
-    M([box(3.7, 0.62, 1.8, -0.4, 1.64, 0, 0.9), ...wheels(0.36, 0.26, [1.55, -1.55], 0.88)]),
-    M([box(0.06, 0.5, 0.2, -2.51, 1.05, 0.82), box(0.06, 0.5, 0.2, -2.51, 1.05, -0.82)]),
-    M([box(0.06, 0.16, 0.4, 2.51, 0.8, 0.68), box(0.06, 0.16, 0.4, 2.51, 0.8, -0.68)]),
-  ];
-  return [
-    M([box(7.6, 2.75, 2.5, -1.4, 2.25, 0), box(2.2, 1.5, 2.4, 3.9, 1.45, 0)]),
-    M([box(2.0, 1.0, 2.3, 3.95, 2.6, 0, 0.86), box(10, 0.3, 2.2, 0, 0.75, 0), ...wheels(0.5, 0.34, [3.9, -2.6, -3.9], 1.05)]),
-    M([box(0.06, 0.2, 0.5, -5.21, 1.05, 0.9), box(0.06, 0.2, 0.5, -5.21, 1.05, -0.9), box(0.06, 0.1, 0.3, -5.21, 3.5, 1.05), box(0.06, 0.1, 0.3, -5.21, 3.5, -1.05)]),
-    M([box(0.06, 0.18, 0.4, 5.01, 1.0, 0.8), box(0.06, 0.18, 0.4, 5.01, 1.0, -0.8)]),
-  ];
-}
 
 export class Traffic {
   /** opts.sync: positions are a pure function of the shared server clock, so every player in a room sees identical traffic. */
   constructor(road, opts = {}) {
     this.sync = !!opts.sync; const mul = this.sync ? 4 : 1;
     this.road = road; this.group = new THREE.Group(); this.cars = []; this.meshes = [];
-    const paint = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35, metalness: 0.5 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.3, metalness: 0.4 });
-    const tail = new THREE.MeshBasicMaterial({ color: 0xff2020 }), headM = new THREE.MeshBasicMaterial({ color: 0xfff1c9 });
+    // vehicle models live in trafficcars.js: one instanced mesh per vehicle type and material
+    this.night = opts.night !== false;
+    const mats = makeMaterials(this.night), glows = new Set(['glowTail', 'glowHead', 'pool']);
     for (const t of TYPES) {
-      const set = parts(t.id).map((geo, i) => { const m = new THREE.InstancedMesh(geo, [paint, dark, tail, headM][i], t.n * mul); m.frustumCulled = false; m.castShadow = i < 2; this.group.add(m); return m; });
-      for (let k = 0; k < t.n * mul; k++) {
-        set[0].setColorAt(k, new THREE.Color(COLORS[(k * 7 + t.n) % COLORS.length]));
-        this.cars.push({ type: t, set, k, s: 0, lat: 0, lane: 0, v: 25, vDes: 25, cool: Math.random() * 6, pds: 0, hitT: 0 });
-      }
-      set[0].instanceColor.needsUpdate = true;
+      const set = [];
+      modelGeometry(t.id).forEach((geo, i) => {
+        if (!geo) return;
+        const slot = SLOTS[i], m = new THREE.InstancedMesh(geo, mats[i], t.n * mul);
+        m.frustumCulled = false; m.name = 'traffic-' + t.id + '-' + slot;
+        m.castShadow = slot === 'paint' || slot === 'paint2' || slot === 'glass' || slot === 'tyre';   // the body silhouette is enough for the shadow map
+        if (glows.has(slot)) { m.visible = this.night; m.renderOrder = 2; }
+        if (slot === 'paint' || slot === 'paint2') { for (let k = 0; k < t.n * mul; k++) m.setColorAt(k, new THREE.Color(colorFor(t.id, k, slot === 'paint2'))); m.instanceColor.needsUpdate = true; }
+        this.group.add(m); set.push(m);
+      });
+      for (let k = 0; k < t.n * mul; k++) this.cars.push({ type: t, set, k, s: 0, lat: 0, lane: 0, v: 25, vDes: 25, cool: Math.random() * 6, pds: 0, hitT: 0 });
     }
     this.dummy = new THREE.Object3D();
   }

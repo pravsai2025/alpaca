@@ -168,7 +168,8 @@ function buildCircuit(renderer) {
 
   const sunDir = new THREE.Vector3(0.45, 0.72, 0.35).normalize();
   const dome = skyDome('#3b78c7', '#bcd9ef', '#6f8f63', { dir: sunDir, size: 60, color: 0xfff6dd }); g.add(dome);
-  const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x4a5a3a, 1.0), sun = new THREE.DirectionalLight(0xfff1dc, 2.6);
+  // daylight: the sky's image-based light already fills the shadows, so the hemisphere only tops it up
+  const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x55603f, 0.55), sun = new THREE.DirectionalLight(0xffecd2, 3.1);
   g.add(hemi, sun, sun.target);
 
   let idx = 0, half2 = false;
@@ -179,7 +180,7 @@ function buildCircuit(renderer) {
     idx = bi; return Math.sqrt(best);
   };
   return {
-    name: 'Apex Raceway', group: g, sun, sunDir, env: envFrom(renderer, dome), fog: new THREE.Fog(0xbcd9ef, 300, 1500), night: false, hasLaps: true,
+    name: 'Apex Raceway', group: g, sun, sunDir, look: { exposure: 1.0, env: 0.9 }, env: envFrom(renderer, dome), fog: new THREE.Fog(0xbcd9ef, 300, 1500), night: false, hasLaps: true,
     spawn: { x: -60, z: -half * 0.35, psi: 0 },
     path: pts,
     reset() { idx = N - Math.round(N * 60 / len); half2 = false; this._prev = idx; },
@@ -276,7 +277,7 @@ function buildCity(renderer) {
 
   const LIM = HALF + ROAD / 2 - 1.2;
   return {
-    name: 'Neon District', group: g, sun, sunDir: new THREE.Vector3(-0.35, 0.8, 0.3).normalize(), env: envFrom(renderer, dome, glow), fog: new THREE.Fog(0x0b0a14, 60, 520), night: true, hasLaps: false,
+    name: 'Neon District', group: g, sun, look: { exposure: 1.1, env: 0.8 }, sunDir: new THREE.Vector3(-0.35, 0.8, 0.3).normalize(), env: envFrom(renderer, dome, glow), fog: new THREE.Fog(0x0b0a14, 60, 520), night: true, hasLaps: false,
     spawn: { x: -HALF + 3 * P + 4, z: -HALF + P * 0.5, psi: -Math.PI / 2 },
     reset() { },
     surface() { return { grip: 1, drag: 0, off: 0, lap: false }; },
@@ -466,7 +467,7 @@ function buildHighway(renderer) {
   const at = s => { s = ((s % len) + len) % len; const f = s / ds, i = Math.floor(f) % N, a = P[i], b = P[(i + 1) % N], u = f - Math.floor(f); return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, z: a.z + (b.z - a.z) * u, tx: a.tx, tz: a.tz, nx: a.nx, nz: a.nz, tun: a.tun }; };
   let idx = 0, last = null;
   const world = {
-    id: 'highway', name: 'Midnight Expressway', group: g, sun, sunDir: new THREE.Vector3(-0.3, 0.85, 0.25).normalize(), env: envFrom(renderer, dome, glow), fog: new THREE.Fog(0x0c0b18, 90, 900), night: true, hasLaps: false,
+    id: 'highway', name: 'Midnight Expressway', group: g, sun, look: { exposure: 1.1, env: 0.75 }, sunDir: new THREE.Vector3(-0.3, 0.85, 0.25).normalize(), env: envFrom(renderer, dome, glow), fog: new THREE.Fog(0x0c0b18, 90, 900), night: true, hasLaps: false,
     road: { P, N, ds, len, half, lanes, LW, at },
     get spawn() { const p = at(40); return { x: p.x + p.nx * lanes[1], z: p.z + p.nz * lanes[1], psi: Math.atan2(-p.tz, p.tx) }; },
     reset() { idx = Math.round(40 / ds); },
@@ -734,13 +735,14 @@ function buildDrag(renderer, opts = {}) {
 
   const sunDir = night ? new THREE.Vector3(-0.3, 0.85, 0.3).normalize() : new THREE.Vector3(-0.4, 0.75, 0.4).normalize();
   const dome = night ? skyDome('#03040a', '#141a33', '#0a0d0b') : skyDome('#3b78c7', '#bcd9ef', '#6f8f63', { dir: sunDir, size: 60, color: 0xfff6dd }); g.add(dome);
-  const hemi = night ? new THREE.HemisphereLight(0x8c9ad0, 0x20242a, 1.15) : new THREE.HemisphereLight(0xcfe3ff, 0x4a5a3a, 1.0);
-  const sun = new THREE.DirectionalLight(night ? 0xfff0d8 : 0xfff1dc, night ? 1.3 : 2.6); g.add(hemi, sun, sun.target);
+  // night: the strip is floodlit (warm key from the light towers) with a dim blue sky fill, not daylight
+  const hemi = night ? new THREE.HemisphereLight(0x7d8cc4, 0x1a1d22, 0.5) : new THREE.HemisphereLight(0xcfe3ff, 0x55603f, 0.55);
+  const sun = new THREE.DirectionalLight(night ? 0xffe6c4 : 0xffecd2, night ? 1.05 : 3.1); g.add(hemi, sun, sun.target);
   const glow = night ? [0, 1, 2].map(i => { const m = new THREE.Mesh(new THREE.PlaneGeometry(26, 1.4), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff0d0).multiplyScalar(7), side: THREE.DoubleSide })); m.position.set(0, 11, (i - 1) * 7); m.rotation.x = Math.PI / 2; return m; }) : [];
 
   let lane = 0;
   return {
-    name: night ? 'Apex Dragway · Night' : 'Apex Dragway', group: g, sun, sunDir, env: envFrom(renderer, dome, glow), fog: night ? new THREE.Fog(0x070a12, 160, 1300) : new THREE.Fog(0xbcd9ef, 400, 2200), night, hasLaps: false, drag: true,
+    name: night ? 'Apex Dragway · Night' : 'Apex Dragway', group: g, sun, sunDir, look: night ? { exposure: 1.0, env: 0.7 } : { exposure: 1.0, env: 0.9 }, env: envFrom(renderer, dome, glow), fog: night ? new THREE.Fog(0x070a12, 160, 1300) : new THREE.Fog(0xbcd9ef, 400, 2200), night, hasLaps: false, drag: true,
     setTree, showResult: (l, et, spd, win) => boards[l](et, spd, win), clearBoards: () => boards.forEach(b => b('-.---', '---', false)),
     setLane(l) { lane = l ? 1 : 0; },
     get spawn() { return { x: -7, z: (lane ? 1 : -1) * DRAG.LANE, psi: 0 }; },
