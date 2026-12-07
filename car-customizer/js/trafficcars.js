@@ -201,44 +201,57 @@ function car(o) {
   return b.geometries();
 }
 
-/** Articulated lorry: cab-over tractor with a box trailer. */
+/**
+ * Articulated lorry: cab-over tractor with a high box trailer. Between the tractor's drive axles and the
+ * trailer's rear bogie there is nothing under the trailer floor (TRUCK.clear above the road), so cars can
+ * drive underneath it. TRUCK.solid lists the parts of the length that are solid all the way down.
+ */
+export const TRUCK = { XF: 6.6, XR: -6.6, clear: 1.75, solid: [[1.9, 6.6], [-6.6, -4.6]] };
 function truck() {
-  const b = new Builder(), W = 2.5, r = 0.52, tw = 0.36;
+  const b = new Builder(), W = 2.5, r = 0.52, tw = 0.36, { XF, XR, clear } = TRUCK, cx = XF - 2.2;
   // tractor cab
-  const cab = { xr: 3.0, xf: 5.2, W: 2.45, r, tw, sill: 0.95, bump: 0.42, wheels: [4.35], top: [[3.0, 1.75], [5.2, 1.7]], tuck: 0.94 };
-  lowerBody(b, cab);
-  cabin(b, { xa: 5.15, xb: 4.95, xc: 3.05, xd: 3.0, belt: 1.72, roof: 2.95, wB: 1.2, wR: 1.12, aPillar: 0.1, cPillar: 0.9, noMirrors: true });
-  // big mirrors on arms, sun visor, bumper, grille, steps, fuel tank, exhaust stack
-  b.mirror('trim', s => [box(0.12, 0.42, 0.14, 5.05, 2.15, s * 1.48), strut([5.08, 2.3, s * 1.2], [5.08, 2.3, s * 1.45], 0.04)]);
-  b.add('paint', box(0.35, 0.06, 2.3, 5.12, 3.0, 0));
-  b.add('trim', rbox(4.95, 5.28, 0.35, 0.75, 1.22, 0.05));
-  b.add('trim', box(0.05, 0.55, 1.4, 5.21, 1.3, 0));
-  b.mirror('metal', s => box(0.5, 0.06, 0.28, 3.9, 0.7, s * 1.08));
-  b.mirror('metal', s => { const c = new THREE.CylinderGeometry(0.28, 0.28, 1.0, 12); c.rotateZ(Math.PI / 2); c.translate(3.4, 0.85, s * 0.95); return c; });
-  { const c = new THREE.CylinderGeometry(0.07, 0.07, 1.6, 8); c.translate(2.92, 3.25, 0.9); b.add('metal', c); }
-  // chassis rails and fifth wheel
-  b.mirror('trim', s => box(5.6, 0.22, 0.18, 2.7, 0.78, s * 0.5));
-  // trailer: a bevelled box with a darker roof cap, side rails and under-run guards
-  b.add('paint2', rbox(-5.2, 2.75, 1.25, 4.0, W / 2, 0.08));
-  b.add('trim', box(7.9, 0.12, W - 0.02, -1.22, 1.22, 0));
-  b.mirror('metal', s => strut([-5.1, 1.32, s * (W / 2 + 0.01)], [2.65, 1.32, s * (W / 2 + 0.01)], 0.06, 0.02));
-  b.mirror('trim', s => strut([-2.8, 0.7, s * 1.15], [1.2, 0.7, s * 1.15], 0.06, 0.04));
-  b.add('trim', box(0.12, 0.18, 2.3, -5.25, 0.62, 0));
+  lowerBody(b, { xr: cx, xf: XF, W: 2.45, r, tw, sill: 0.95, bump: 0.42, wheels: [XF - 0.85], top: [[cx, 1.75], [XF, 1.7]], tuck: 0.94 });
+  cabin(b, { xa: XF - 0.05, xb: XF - 0.25, xc: cx + 0.05, xd: cx, belt: 1.72, roof: 2.95, wB: 1.2, wR: 1.12, aPillar: 0.1, cPillar: 0.9, noMirrors: true });
+  // big mirrors on arms, sun visor, bumper, grille, fuel tanks, exhaust stack, roof fairing
+  b.mirror('trim', s => [box(0.12, 0.42, 0.14, XF - 0.15, 2.15, s * 1.48), strut([XF - 0.12, 2.3, s * 1.2], [XF - 0.12, 2.3, s * 1.45], 0.04)]);
+  b.add('paint', box(0.35, 0.06, 2.3, XF - 0.08, 3.0, 0));
+  b.add('paint', loft([{ x: cx + 0.1, yb: 2.95, yt: clear + 2.5, w: 1.15, wt: 1.0 }, { x: XF - 0.5, yb: 2.95, yt: 3.05, w: 1.15, wt: 1.0 }], bodyRing));
+  b.add('trim', rbox(XF - 0.25, XF + 0.08, 0.35, 0.75, 1.22, 0.05));
+  b.add('trim', box(0.05, 0.55, 1.4, XF + 0.01, 1.3, 0));
+  b.mirror('metal', s => box(0.5, 0.06, 0.28, cx - 0.5, 0.7, s * 1.08));
+  b.mirror('metal', s => { const c = new THREE.CylinderGeometry(0.28, 0.28, 1.0, 12); c.rotateZ(Math.PI / 2); c.translate(cx - 1.0, 0.85, s * 0.95); return c; });
+  { const c = new THREE.CylinderGeometry(0.07, 0.07, 1.9, 8); c.translate(cx - 0.08, 3.4, 0.9); b.add('metal', c); }
+  // tractor chassis rails, fifth wheel, rear mudguards and flaps
+  b.mirror('trim', s => box(XF - 2.0, 0.22, 0.18, (XF + 1.95) / 2, 0.78, s * 0.5));
+  b.add('metal', box(1.0, 0.1, 1.4, 3.1, 1.0, 0));
+  b.mirror('trim', s => [box(2.1, 0.06, 0.5, 3.1, 1.12, s * 0.98), box(0.04, 0.55, 0.5, 2.0, 0.6, s * 0.98)]);
+  // trailer: bevelled box on a floor frame high above the road, landing legs just behind the tractor
+  b.add('paint2', rbox(XR, cx - 0.25, clear + 0.12, clear + 2.55, W / 2, 0.08));
+  b.add('trim', box(cx - 0.25 - XR - 0.1, 0.12, W - 0.02, (XR + cx - 0.25) / 2, clear + 0.06, 0));
+  b.mirror('metal', s => strut([XR + 0.1, clear + 0.2, s * (W / 2 + 0.01)], [cx - 0.35, clear + 0.2, s * (W / 2 + 0.01)], 0.06, 0.02));
+  b.mirror('trim', s => [box(0.1, clear - 0.5, 0.1, 1.98, clear / 2 + 0.25, s * 0.68), box(0.2, 0.04, 0.2, 1.98, 0.5, s * 0.68)]);
+  // rear bogie frame, under-ride bar, mudflaps
+  b.mirror('trim', s => box(2.2, 0.25, 0.18, -5.45, clear - 0.12, s * 0.5));
+  b.mirror('trim', s => box(0.1, clear - 0.6, 0.1, XR + 0.08, (clear + 0.6) / 2, s * 0.7));
+  b.add('trim', box(0.12, 0.18, 2.3, XR - 0.05, 0.62, 0));
+  b.mirror('trim', s => box(0.04, 0.55, 0.5, -4.56, 0.6, s * 0.98));
   // rear doors: centre seam, hinge lines and locking bars
-  b.add('trim', box(0.03, 2.6, 0.03, -5.215, 2.62, 0));
-  b.mirror('trim', s => box(0.03, 2.6, 0.03, -5.215, 2.62, s * 1.18));
-  b.mirror('metal', s => [box(0.05, 2.5, 0.05, -5.23, 2.62, s * 0.3), box(0.05, 2.5, 0.05, -5.23, 2.62, s * 0.85)]);
-  // lights
+  const dy = clear + 1.33;
+  b.add('trim', box(0.03, 2.35, 0.03, XR - 0.015, dy, 0));
+  b.mirror('trim', s => box(0.03, 2.35, 0.03, XR - 0.015, dy, s * 1.18));
+  b.mirror('metal', s => [box(0.05, 2.25, 0.05, XR - 0.03, dy, s * 0.3), box(0.05, 2.25, 0.05, XR - 0.03, dy, s * 0.85)]);
+  // lights: headlamps, tail lamps on the bumper, high marker lamps, cab roof lamps, side markers under the trailer
   for (const s of [1, -1]) {
-    b.add('metal', box(0.05, 0.24, 0.5, 5.2, 0.95, s * 0.88)); b.add('head', box(0.05, 0.18, 0.42, 5.215, 0.95, s * 0.88));
-    b.add('glowHead', quadX(5.29, 0.95, s * 0.88, 1.0, 0.7, 1));
-    b.add('tail', box(0.05, 0.18, 0.34, -5.31, 0.75, s * 0.9)); b.add('glowTail', quadX(-5.38, 0.75, s * 0.9, 0.85, 0.6, -1));
-    b.add('tail', box(0.05, 0.08, 0.2, -5.215, 3.88, s * 1.05)); b.add('glowTail', quadX(-5.26, 3.88, s * 1.05, 0.5, 0.3, -1));
-    b.add('head', box(0.1, 0.05, 0.1, 5.05, 3.04, s * 0.7));
+    b.add('metal', box(0.05, 0.24, 0.5, XF, 0.95, s * 0.88)); b.add('head', box(0.05, 0.18, 0.42, XF + 0.015, 0.95, s * 0.88));
+    b.add('glowHead', quadX(XF + 0.09, 0.95, s * 0.88, 1.0, 0.7, 1));
+    b.add('tail', box(0.05, 0.18, 0.34, XR - 0.11, 0.75, s * 0.9)); b.add('glowTail', quadX(XR - 0.18, 0.75, s * 0.9, 0.85, 0.6, -1));
+    b.add('tail', box(0.05, 0.08, 0.2, XR - 0.015, clear + 2.4, s * 1.05)); b.add('glowTail', quadX(XR - 0.06, clear + 2.4, s * 1.05, 0.5, 0.3, -1));
+    b.add('head', box(0.1, 0.05, 0.1, XF - 0.15, 3.04, s * 0.7));
+    for (const x of [-3.0, -0.5, 1.0]) b.add('tail', box(0.12, 0.05, 0.03, x, clear + 0.1, s * (W / 2 + 0.012)));
   }
-  const pool = new THREE.PlaneGeometry(11, 5); pool.rotateX(-Math.PI / 2); pool.translate(5.2 + 5.8, 0.05, 0); b.add('pool', pool);
-  for (const x of [4.35, 1.9, 0.85]) b.wheel(x, r, tw, 0.98, 0.6);
-  for (const x of [-3.4, -4.45]) b.wheel(x, r, tw, 0.98, 0.6);
+  const pool = new THREE.PlaneGeometry(11, 5); pool.rotateX(-Math.PI / 2); pool.translate(XF + 5.8, 0.05, 0); b.add('pool', pool);
+  for (const x of [XF - 0.85, 3.6, 2.6]) b.wheel(x, r, tw, 0.98, 0.6);
+  for (const x of [-5.0, -5.95]) b.wheel(x, r, tw, 0.98, 0.6);
   return b.geometries();
 }
 
@@ -291,7 +304,7 @@ export const TYPES = [
   { id: 'suv', n: 9, len: 4.75, wid: 1.95, vMul: 0.97 },
   { id: 'van', n: 6, len: 5.1, wid: 2.0, vMul: 0.92 },
   { id: 'pickup', n: 5, len: 5.3, wid: 1.95, vMul: 0.95 },
-  { id: 'truck', n: 5, len: 10.4, wid: 2.5, vMul: 0.8 },
+  { id: 'truck', n: 5, len: 13.2, wid: 2.5, vMul: 0.8, solid: TRUCK.solid },
 ];
 
 // Real-world colour mix: lots of white, silver, grey and black, some blues and reds, the odd bright one.

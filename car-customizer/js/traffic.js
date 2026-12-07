@@ -115,9 +115,15 @@ export class Traffic {
       }
       }
       // --- interaction with the player
-      const dLat = pl.lat - c.lat, halfL = (pl.len + c.type.len) / 2, halfW = (pl.wid + c.type.wid) / 2;
+      const dLat = pl.lat - c.lat, halfW = (pl.wid + c.type.wid) / 2;
       c.hitT = Math.max(0, c.hitT - dt);
-      if (Math.abs(ds) < halfL && Math.abs(dLat) < halfW - 0.05) { if (!out.hit || Math.abs(ds) < Math.abs(out.hit.ds)) out.hit = { car: c, ds, dLat, halfL, halfW, fresh: c.hitT <= 0 }; c.hitT = 1.5; }
+      // vehicles with an open underside (the lorry trailer) are only solid along parts of their length
+      let hit = null;
+      if (Math.abs(dLat) < halfW - 0.05) for (const [x0, x1] of c.type.solid || [[-c.type.len / 2, c.type.len / 2]]) {
+        const sds = ds + (x0 + x1) / 2, halfL = (pl.len + x1 - x0) / 2;
+        if (Math.abs(sds) < halfL && (!hit || Math.abs(sds) < Math.abs(hit.ds))) hit = { car: c, ds: sds, dLat, halfL, halfW, fresh: c.hitT <= 0 };
+      }
+      if (hit) { if (!out.hit || Math.abs(hit.ds) < Math.abs(out.hit.ds)) out.hit = hit; c.hitT = 1.5; }
       else if (c.pds > 0 && ds <= 0 && c.pds - ds < 25 && pl.v - c.v > 3 && c.hitT <= 0) out.passes.push({ gap: Math.abs(dLat) - halfW, side: Math.sign(dLat) || 1 });
       c.pds = ds;
       // --- draw
