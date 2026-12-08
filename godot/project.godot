@@ -1,0 +1,26 @@
+; Engine configuration file.
+; Open this folder in Godot 4.3 or newer (Project Manager → Import → select this file).
+
+config_version=5
+
+[application]
+
+config/name="Apex Garage"
+config/description="Night highway driving game: real cars, traffic and score attack. Godot port of the web game in car-customizer/."
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+
+[autoload]
+
+Catalog="*res://scripts/catalog.gd"
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/aspect="expand"
+
+[rendering]
+
+anti_aliasing/quality/msaa_3d=2
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
